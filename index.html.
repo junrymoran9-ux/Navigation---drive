@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="fil">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a7cff">
+<title>Navigation Drive</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#14181f}
+#map{position:absolute;inset:0}
+.top{position:absolute;top:calc(env(safe-area-inset-top,0px) + 10px);left:10px;right:10px;z-index:1000}
+.box{background:#fff;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.3);display:flex;align-items:center;padding:0 6px 0 12px}
+.box input{flex:1;border:0;outline:0;height:48px;font-size:16px;background:transparent;color:#14181f}
+.box button{border:0;background:none;font-size:20px;padding:8px;color:#666}
+#list{background:#fff;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.3);margin-top:6px;max-height:260px;overflow:auto;display:none}
+#list div{padding:13px 14px;border-bottom:1px solid #eee;font-size:14px}
+.info{background:#fff;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.3);padding:10px 12px;margin-top:8px;display:none}
+.info b{font-size:18px}
+.bar{position:absolute;left:10px;right:10px;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);z-index:1000;display:flex;gap:8px}
+.bar button{flex:1;padding:14px;border:0;border-radius:12px;font-size:16px;font-weight:600;background:#0a7cff;color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.3)}
+.bar button.sec{background:#fff;color:#14181f}
+#cam{position:absolute;inset:0;z-index:2000;background:#000;display:none}
+#cam video{width:100%;height:100%;object-fit:cover}
+#hud{position:absolute;left:0;right:0;bottom:0;padding:16px 14px calc(env(safe-area-inset-bottom,0px) + 80px);background:linear-gradient(transparent,rgba(0,0,0,.8));color:#fff;font:600 14px/1.6 ui-monospace,Menlo,monospace}
+#arrow{position:absolute;top:calc(env(safe-area-inset-top,0px) + 20px);left:50%;transform:translateX(-50%);text-align:center;color:#fff;text-shadow:0 1px 4px #000;font-weight:700;font-size:18px}
+#arrow div{font-size:64px;line-height:1;transition:transform .3s}
+#closeBtn{position:absolute;z-index:2001;left:10px;right:10px;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);padding:14px;border:0;border-radius:12px;font-size:16px;font-weight:600;background:#fff;color:#14181f}
+.me{width:18px;height:18px;border-radius:50%;background:#0a7cff;border:3px solid #fff;box-shadow:0 0 0 2px rgba(10,124,255,.4)}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="top">
+  <div class="box"><input id="q" placeholder="Saan ka pupunta? (hal. SM North EDSA)" autocomplete="off"><button id="clr" style="display:none">✕</button></div>
+  <div id="list"></div>
+  <div class="info" id="info"></div>
+</div>
+<div class="bar">
+  <button class="sec" id="recenter">📍 Ako</button>
+  <button id="camBtn">📷 Camera</button>
+</div>
+<div id="cam" style="display:none">
+  <video id="v" autoplay playsinline muted></video>
+  <div id="arrow"><div id="ar">⬆️</div><span id="cd">—</span></div>
+  <div id="hud">Hinahanap ang GPS…</div>
+  <button id="closeBtn">✖ Isara ang camera</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const rad = d => d * Math.PI / 180;
+let me = null, heading = 0, dest = null, destMarker, routeLine, routeInfo = null, first = true;
+
+const map = L.map("map", { zoomControl: false }).setView([12.8797, 121.774], 6);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19, attribution: "© OpenStreetMap"
+}).addTo(map);
+const meMarker = L.marker([0, 0], { icon: L.divIcon({ className: "", html: '<div class="me"></div>', iconSize: [18, 18] }) });
+
+function dist(a, b) {
+  const R = 6371000, dl = rad(b.lat - a.lat), dn = rad(b.lng - a.lng);
+  const x = Math.sin(dl / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dn / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+function bearing(a, b) {
+  const y = Math.sin(rad(b.lng - a.lng)) * Math.cos(rad(b.lat));
+  const x = Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) - Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(rad(b.lng - a.lng));
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+const km = m => m >= 1000 ? (m / 1000).toFixed(1) + " km" : Math.round(m) + " m";
+const mins = s => { const m = Math.round(s / 60); return m >= 60 ? Math.floor(m / 60) + " oras " + (m % 60) + " min" : m + " min"; };
+
+// ---- GPS ----
+if (!navigator.geolocation) alert("Walang GPS support ang device.");
+else navigator.geolocation.watchPosition(p => {
+  const c = p.coords;
+  me = { lat: c.latitude, lng: c.longitude };
+  if (c.heading != null && !isNaN(c.heading)) heading = c.heading;
+  meMarker.setLatLng(me).addTo(map);
+  if (first) { map.setView(me, 16); first = false; }
+  $("hud").innerHTML = "LAT " + me.lat.toFixed(6) + "<br>LNG " + me.lng.toFixed(6) +
+    "<br>±" + Math.round(c.accuracy) + " m · " + ((c.speed || 0) * 3.6).toFixed(0) + " km/h · HDG " + Math.round(heading) + "°";
+  updateArrow();
+}, e => alert("GPS error: " + e.message), { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+
+function updateArrow() {
+  if (!me || !dest) { $("cd").textContent = "—"; return; }
+  $("ar").style.transform = "rotate(" + ((bearing(me, dest) - heading + 360) % 360) + "deg)";
+  $("cd").textContent = routeInfo ? km(routeInfo.distance) : km(dist(me, dest));
+}
+
+// ---- Search (Nominatim) ----
+let timer;
+$("q").addEventListener("input", () => {
+  clearTimeout(timer);
+  const v = $("q").value.trim();
+  $("clr").style.display = v ? "block" : "none";
+  if (v.length < 3) { $("list").style.display = "none"; return; }
+  timer = setTimeout(() => search(v), 700);
+});
+async function search(v) {
+  try {
+    let url = "https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=ph&limit=6&q=" + encodeURIComponent(v);
+    if (me) url += "&viewbox=" + [me.lng - 1, me.lat + 1, me.lng + 1, me.lat - 1].join(",");
+    const r = await (await fetch(url, { headers: { "Accept-Language": "fil,en" } })).json();
+    const l = $("list"); l.innerHTML = "";
+    if (!r.length) { l.innerHTML = "<div>Walang nahanap. Subukan ang mas eksaktong pangalan.</div>"; }
+    r.forEach(p => {
+      const d = document.createElement("div");
+      d.textContent = p.display_name;
+      d.onclick = () => pick({ lat: +p.lat, lng: +p.lon, name: p.display_name });
+      l.appendChild(d);
+    });
+    l.style.display = "block";
+  } catch (e) { alert("Hindi makapag-search. Tingnan ang internet."); }
+}
+$("clr").onclick = () => {
+  $("q").value = ""; $("list").style.display = "none"; $("clr").style.display = "none"; $("info").style.display = "none";
+  dest = null; routeInfo = null;
+  if (destMarker) map.removeLayer(destMarker); if (routeLine) map.removeLayer(routeLine);
+};
+
+// ---- Route (OSRM) ----
+async function pick(d) {
+  dest = d; $("list").style.display = "none"; $("q").value = d.name.split(",").slice(0, 2).join(",");
+  if (destMarker) map.removeLayer(destMarker);
+  destMarker = L.marker([d.lat, d.lng]).addTo(map);
+  if (!me) { alert("Hinihintay pa ang GPS mo."); return; }
+  try {
+    const u = "https://router.project-osrm.org/route/v1/driving/" + me.lng + "," + me.lat + ";" + d.lng + "," + d.lat + "?overview=full&geometries=geojson";
+    const j = await (await fetch(u)).json();
+    if (j.code !== "Ok") throw 0;
+    const rt = j.routes[0]; routeInfo = rt;
+    if (routeLine) map.removeLayer(routeLine);
+    routeLine = L.geoJSON(rt.geometry, { style: { color: "#0a7cff", weight: 6 } }).addTo(map);
+    map.fitBounds(routeLine.getBounds(), { paddingTopLeft: [20, 150], paddingBottomRight: [20, 90] });
+    $("info").style.display = "block";
+    $("info").innerHTML = "<b>" + mins(rt.duration) + " · " + km(rt.distance) + "</b><br>" + $("q").value;
+    updateArrow();
+  } catch (e) { alert("Walang nahanap na ruta papunta doon."); }
+}
+
+// ---- Buttons / Camera ----
+$("recenter").onclick = () => { if (me) map.setView(me, 17); };
+$("camBtn").onclick = async () => {
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+    $("v").srcObject = s; $("cam").style.display = "block";
+  } catch (e) { alert("Hindi mabuksan ang camera. Payagan ang permission."); }
+};
+$("closeBtn").onclick = () => {
+  const s = $("v").srcObject; if (s) s.getTracks().forEach(t => t.stop());
+  $("cam").style.display = "none";
+};
+</script>
+</body>
+</html>
